@@ -161,7 +161,7 @@ def _feel_recommend(mood, language, limit):
     merged = {}
     for genre in genres:
         for m in search_movies(genres=[genre], language=language,
-                               min_rating=6.0, min_votes=20, limit=40):
+                               min_rating=6.0, min_votes=20, limit=max(40, limit)):
             if m["id"] in merged:
                 merged[m["id"]]["score"] += 0.5   # matches more than one comfort genre
             else:
