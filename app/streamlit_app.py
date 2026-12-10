@@ -1,5 +1,4 @@
 import sys
-import re
 import html
 from pathlib import Path
 
@@ -22,6 +21,10 @@ MOOD_CHOICES = ["Not sure"] + list(FEEL_MOODS.keys())
 
 st.set_page_config(page_title="Mood Movies", page_icon="🎬", layout="wide")
 
+# Show the thank-you message after a rating was sent
+if st.session_state.pop("thanks", False):
+    st.toast("Thank you! Your feedback was saved.", icon="🎉")
+
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&family=Poppins:wght@400;500;600&display=swap');
@@ -42,10 +45,14 @@ button[data-baseweb="tab"] p {
   font-family: 'Fredoka', 'Poppins', sans-serif; font-size: 1.15rem; font-weight: 700;
 }
 .stButton > button, .stFormSubmitButton > button {
-  background: #D6336C; color: #FFFFFF; border: none; border-radius: 999px;
+  background: #D6336C; color: #FFFFFF; border: 2px solid #D6336C; border-radius: 999px;
   font-weight: 600; padding: .55rem 1.6rem;
 }
-.stButton > button:hover, .stFormSubmitButton > button:hover { background: #B0245A; color: #FFFFFF; }
+.stButton > button:hover, .stFormSubmitButton > button:hover { background: #B0245A; border-color: #B0245A; color: #FFFFFF; }
+
+/* the "Ratings and reviews" button is outlined so it looks different from "Rate this movie" */
+[class*="st-key-rev_"] .stButton > button { background: #FFFFFF; color: #B0245A; }
+[class*="st-key-rev_"] .stButton > button:hover { background: #FFE3D3; color: #B0245A; border-color: #D6336C; }
 
 .section-title {
   font-family: 'Fredoka', 'Poppins', sans-serif; font-weight: 700; font-size: 1.6rem;
@@ -72,6 +79,19 @@ button[data-baseweb="tab"] p {
   background: #FFE3D3; color: #3B1F2B; border-left: 6px solid #D6336C;
   border-radius: 14px; padding: .9rem 1.1rem; font-size: 1.05rem; font-weight: 500; margin: .8rem 0 1.2rem 0;
 }
+
+/* ratings and reviews window */
+.big-rating {
+  font-family: 'Fredoka', 'Poppins', sans-serif; font-weight: 700; font-size: 2.4rem; color: #3B1F2B; line-height: 1.1;
+}
+.big-rating span { font-family: 'Poppins', sans-serif; font-weight: 500; font-size: 1rem; color: #5A2E3F; }
+.review {
+  background: #FFF4EC; border-radius: 16px; padding: .8rem 1rem; margin-bottom: .7rem;
+}
+.review-top { color: #B0245A; font-weight: 600; font-size: .95rem; }
+.review-top small { color: #5A2E3F; font-weight: 400; }
+.review-text { color: #3B1F2B; font-size: .95rem; margin: .3rem 0 0 0; line-height: 1.45; }
+
 .credit { text-align: center; color: #5A2E3F; font-size: .85rem; margin: 2.5rem 0 1rem 0; }
 </style>
 """
@@ -114,16 +134,59 @@ def interleave(lists):
     return out
 
 
-def plain(text):
-    """Stop a comment from being treated as formatting."""
-    return re.sub(r"([\\`*_{}\[\]()#+\-.!|>~$<])", r"\\\1", str(text))
-
-
 def genre_list(m):
     g = m.get("genres") or ""
     if isinstance(g, (list, tuple)):
         return [x for x in g if x]
     return [x.strip() for x in str(g).split(",") if x.strip()]
+
+
+# ---------------- Pop-up windows ----------------
+@st.dialog("Rate this movie")
+def rate_dialog(m, default_mood):
+    st.markdown(f"**{m.get('title', '')}**")
+    start = MOOD_CHOICES.index(default_mood) if default_mood in MOOD_CHOICES else 0
+    with st.form(f"rate_form_{m['id']}"):
+        rating = st.slider("Your rating (1 = poor, 5 = excellent)", 1, 5, 4)
+        mood = st.selectbox("How were you feeling when you watched it?", MOOD_CHOICES, index=start)
+        comment = st.text_area(
+            "Your review (optional). Anyone can read it, so no personal details.",
+            max_chars=300, height=110,
+        )
+        sent = st.form_submit_button("Send feedback")
+    if sent:
+        add_feedback(m["id"], rating, comment, None if mood == "Not sure" else mood)
+        st.session_state["thanks"] = True
+        st.rerun()   # closes the window
+
+
+@st.dialog("Ratings and reviews")
+def reviews_dialog(m):
+    st.markdown(f"**{m.get('title', '')}**")
+    summary = get_summary(m["id"])
+    if not summary["count"]:
+        st.info("No ratings yet. Close this window and be the first to rate it!")
+        return
+    st.markdown(
+        f'<div class="big-rating">★ {summary["average"]}'
+        f'<span> / 5 &nbsp;·&nbsp; {summary["count"]} ratings</span></div>',
+        unsafe_allow_html=True,
+    )
+    comments = get_comments(m["id"], limit=50)
+    if not comments:
+        st.caption("Nobody has written a review yet, only ratings.")
+        return
+    st.markdown("**Reviews**")
+    with st.container(height=380, border=False):
+        for c in comments:
+            felt = f" · felt {html.escape(c['mood'])}" if c["mood"] else ""
+            when = html.escape(str(c["created_at"] or "")[:10])
+            st.markdown(
+                f'<div class="review"><div class="review-top">★ {c["rating"]}/5'
+                f'<small>{felt} · {when}</small></div>'
+                f'<p class="review-text">{html.escape(c["comment"])}</p></div>',
+                unsafe_allow_html=True,
+            )
 
 
 # ---------------- Display helpers ----------------
@@ -156,39 +219,6 @@ def card_html(m):
     )
 
 
-def feedback_section(m, prefix, default_mood):
-    key = f"fb_{prefix}_{m['id']}"
-    community = st.container()   # filled after the form, so it is always up to date
-
-    start = MOOD_CHOICES.index(default_mood) if default_mood in MOOD_CHOICES else 0
-    with st.form(key, clear_on_submit=True):
-        rating = st.slider("Already watched it? Your rating", 1, 5, 4, key=f"{key}_rating")
-        mood = st.selectbox("How were you feeling?", MOOD_CHOICES, index=start, key=f"{key}_mood")
-        comment = st.text_input(
-            "Comment (optional, anyone can read it, so no personal details)",
-            max_chars=300, key=f"{key}_comment",
-        )
-        sent = st.form_submit_button("Send feedback")
-    if sent:
-        add_feedback(m["id"], rating, comment, None if mood == "Not sure" else mood)
-        st.toast("Thank you! Your feedback was saved.", icon="🎉")
-
-    with community:
-        summary = get_summary(m["id"])
-        if not summary["count"]:
-            st.caption("No community ratings yet. Be the first!")
-        else:
-            st.markdown(f"**Community rating: ★ {summary['average']} / 5** ({summary['count']} ratings)")
-            comments = get_comments(m["id"])
-            if comments:
-                st.markdown("**What others said**")
-                for c in comments:
-                    felt = f" · felt {c['mood']}" if c["mood"] else ""
-                    st.markdown(f"★ {c['rating']}/5{felt}: \"{plain(c['comment'])}\"")
-            else:
-                st.caption("No written comments yet.")
-
-
 def render_cards(movies, prefix, default_mood=None):
     if not movies:
         st.info("No movies found for this search. Try different genres or another language.")
@@ -199,13 +229,19 @@ def render_cards(movies, prefix, default_mood=None):
         for col, m in zip(cols, movies[start:start + per_row]):
             with col:
                 st.markdown(card_html(m), unsafe_allow_html=True)
-                with st.expander("More details and feedback"):
+                with st.expander("More details"):
                     st.write(m.get("overview") or "No description available.")
                     st.caption(
                         f"Genres: {', '.join(genre_list(m)) or 'n/a'}  |  "
                         f"Votes: {m.get('votes', 'n/a')}  |  Released: {m.get('release_date', 'n/a')}"
                     )
-                    feedback_section(m, prefix, default_mood)
+                    count = get_summary(m["id"])["count"]
+                    if st.button("⭐ Rate this movie", key=f"rate_{prefix}_{m['id']}",
+                                 use_container_width=True):
+                        rate_dialog(m, default_mood)
+                    if st.button(f"💬 Ratings and reviews ({count})", key=f"rev_{prefix}_{m['id']}",
+                                 use_container_width=True):
+                        reviews_dialog(m)
 
 
 def section_title(text):
