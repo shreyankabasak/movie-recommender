@@ -1,5 +1,7 @@
 # 🎬 Mood Movies: Emotion and Genre Based Movie Recommender
 
+**🔗 Live demo: https://moodmovies-movierecommender.streamlit.app**
+
 Tell it how you feel or what you want to watch, and get movie picks, old and new, in Hindi and English. Built with Python, SQLite, Streamlit and TMDB data.
 
 ## The problem
