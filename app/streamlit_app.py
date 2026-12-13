@@ -12,6 +12,8 @@ if str(ROOT) not in sys.path:
 from src.search import list_genres, search_movies
 from src.mood import recommend, FEEL_MOODS, _detect_language, _normalise
 from src.feedback import add_feedback, get_summary, get_comments, rerank
+from datetime import date
+from src.submissions import submit_movie, get_approved_movies
 
 LANGUAGES = {"Any language": None, "Hindi": "hi", "English": "en"}
 MIXED_LANGS = [code for code in LANGUAGES.values() if code]
@@ -258,7 +260,7 @@ st.markdown(
 lang_label = st.selectbox("Language", list(LANGUAGES), index=0)
 language = LANGUAGES[lang_label]
 
-tab_genre, tab_mood = st.tabs(["🎭 Search by genre", "💭 Tell me your mood"])
+tab_genre, tab_mood, tab_submit = st.tabs(["🎭 Search by genre", "💭 Tell me your mood", "➕ Suggest a movie"])
 
 with tab_genre:
     all_genres = get_genres()
@@ -278,6 +280,9 @@ with tab_genre:
     else:
         codes = [language] if language else MIXED_LANGS
         lists = [rerank(run_search(tuple(chosen), c)) for c in codes]
+        community = rerank(get_approved_movies(chosen, language))
+        if community:
+            lists.append(community)
         all_movies = interleave(lists)
 
         limit = st.session_state["limit"]
@@ -327,3 +332,32 @@ st.markdown(
     '<div class="credit">This product uses the TMDB API but is not endorsed or certified by TMDB.</div>',
     unsafe_allow_html=True,
 )
+
+with tab_submit:
+    section_title("Is a movie missing? Suggest it!")
+    st.write("Tell us about a movie you could not find. We check every suggestion before it appears on the site.")
+    form_languages = {name: code for name, code in LANGUAGES.items() if code}
+    with st.form("submit_form"):
+        s_title = st.text_input("Movie title", max_chars=100)
+        c1, c2 = st.columns(2)
+        s_year = c1.number_input("Release year", min_value=1900, max_value=date.today().year + 1,
+                                 value=date.today().year, step=1)
+        s_lang_label = c2.selectbox("Language", list(form_languages))
+        s_genres = st.multiselect("Genres (pick 1 to 4)", get_genres(), max_selections=4)
+        s_overview = st.text_area("Short description (30 to 500 characters, no links)",
+                                  max_chars=500, height=120)
+        s_sent = st.form_submit_button("Send suggestion")
+
+    if s_sent:
+        count = st.session_state.get("suggest_count", 0)
+        if count >= 3:
+            st.warning("You have already sent 3 suggestions during this visit. Thank you!")
+        else:
+            problems = submit_movie(s_title, s_year, form_languages[s_lang_label],
+                                    s_genres, s_overview, get_genres())
+            if problems:
+                for p in problems:
+                    st.error(p)
+            else:
+                st.session_state["suggest_count"] = count + 1
+                st.success("Thank you! Your suggestion was received and will appear after we check it.")
